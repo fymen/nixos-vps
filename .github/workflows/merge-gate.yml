@@ -1,0 +1,44 @@
+name: Trusted merge gate
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+  issue_comment:
+    types: [created, edited, deleted]
+  issues:
+    types: [edited, closed, reopened]
+  workflow_run:
+    workflows: [Nix checks]
+    types: [completed]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number to recheck (empty = all open PRs)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  actions: read
+  checks: read
+  statuses: write
+
+# Only trusted-main code runs with the status-writing token. Never check out a
+# candidate, consume its artifacts, or interpolate issue/comment text in shell.
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Validate current authorization and review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/merge_gate.py

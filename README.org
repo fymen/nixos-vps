@@ -23,3 +23,5 @@ nix flake check --offline --no-update-lock-file -L
 
 * 维护
 Issue 默认待确认；授权后才放行。先 Draft PR，再检查和人工评审。GitHub Actions 仅执行只读 CI。工作流约定见 [[file:WORKFLOW.md][WORKFLOW]]，Symphony 连接和专用凭证尚未启用。
+
+自动合并门禁和启用条件见 [[file:docs/merge-gate.org][自动合并门禁]]；开发无需常驻 Controller，生产发布仍须单独授权。

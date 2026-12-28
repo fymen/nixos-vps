@@ -1,0 +1,26 @@
+#+TITLE: 自动合并门禁
+
+* 边界与激活
+自动合并仅适用于本仓库 main 的已获明确自动合并授权、非敏感范围的 Issue。先由 Oscar 审查并人工合并门禁本身的引导 PR；其后启用 main 规则并核验，初次验收前 Lin 不执行自动合并。既有仅授权 Draft PR 的工单不追溯升级。生产发布分支、部署、激活和真实私参不在此权限内。
+
+* 工单与独立审查
+1. 工单明确允许修改内容、非目标和验收标准。Lin 提供工单标题与正文的 SHA-256（按 =sha256((title + "\n" + body).encode())=）。
+2. Oscar 由自己的 GitHub 账号在对应 Issue 粘贴一行：
+   =LIN APPROVE AUTO-MERGE <scope_sha256> NO-DEPLOY=
+   标签不是授权，App 代发的授权不被接受；修改工单标题或正文、编辑授权评论都须重新授权。撤销请以本人账号评论 =LIN REVOKE AUTO-MERGE=，也可直接停止 Lin。
+3. Developer 只提交 =codex/<issue-number>= 独立 Draft PR，基于最新 main 执行测试。主机、共享配置、生产、门禁、CI、权限或凭据等受保护路径仍需人工决策。见 =scripts/merge_gate.py= 的保护范围；新增生产相关入口也应维护该边界。
+4. 与 Developer 隔离的 Reviewer 重新克隆最终 head、对照当前 base、真实授权及完整 diff，独立判断是否符合范围、通过测试及最新 CI，Lin 将完整审查报告及单行机器证据写入 PR：
+
+#+begin_src text
+LIN-MERGE-GATE-V1 {"repository_id":1515000169,"pr":123,"issue":122,"head":"40位当前head","base":"40位当前main","scope_sha256":"64位范围哈希","approval_comment_id":456,"ci_run_id":789,"ci_run_attempt":1,"result":"PASS","scope_match":true}
+#+end_src
+
+上例为格式示意，不是授权或实际审查。拒绝审查写 =CHANGES_REQUIRED= 和 =scope_match=false=（若范围不符合）。只有从独立 Reviewer 核实而来的结论可发布，不把 Developer 自评或用户评论当独立证据。验证器核对评论来源是当前受信 ChatGPT Codex Connector（App ID 1144995），但 Developer 与 Reviewer 共用 Connector 发布身份；独立执行的责任隔离由 Lin 保证，并非两个独立签名密钥。
+
+* GitHub 强制门禁
+- =Trusted merge gate= workflow 仅从受信 main checkout，不运行 PR 代码，不读取外部产物；token 仅限读 API/写 commit status。根据 PR、Issue、授权与审查、CI 及 main 更新事件重新验证，写入当前 head 的 =agent-review= 状态。缺项、非同仓、范围改变、旧 head/base、受保护路径、CI 不全绿均拒绝；若 API 不能读取，合并执行器亦必须停止。
+- main 新规则须只允许经 PR，保留禁止删除/非快进，要求 =public-inputs= 与 =agent-review= 均来自 GitHub Actions（App ID 15368），开启 strict / up-to-date；空 bypass 列表。不能移除现有保护。先核对可见规则、一次未授权 PR 拒绝及一次合法通过；不通过则自动合并保持停用。
+- Lin 的独立合并执行器仅从最新受信 main 以只读方式运行 =python3 -B scripts/merge_gate.py --verify <PR>=。检查规则实际生效、当前证据、CI、状态及 mergeability；失败立即停止。若成功，对已经明确授权自动合并的 PR 标记 ready，重新执行验证，然后以精确 head SHA 调用 GitHub 合并 API。不得启用可能在证据过期后仍自动执行的盲目 auto-merge。成功后核对合并提交并更新 Workpad；开发授权与生产授权仍严格分离。
+- 新提交、main 前进、CI 重跑、授权变化均使旧证据失效。Draft/人工批准的门禁引导 PR 本身及其它受保护变更不在自动合并范围内。
+
+参考 GitHub [[https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches][protected branches]]、[[https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets][rulesets]]。
