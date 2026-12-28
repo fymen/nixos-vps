@@ -30,17 +30,6 @@
       "gateway4": "198.51.100.1",
       "gateway6": "2001:db8:1::1",
       "tsubasaAddress": "198.51.100.10"
-    },
-    "vps": {
-      "username": "admin",
-      "rootKeys": [
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA example"
-      ],
-      "userKeys": [
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA example"
-      ],
-      "acmeEmail": "admin@example.invalid",
-      "domain": "site.example.invalid"
     }
   },
   "git": {
