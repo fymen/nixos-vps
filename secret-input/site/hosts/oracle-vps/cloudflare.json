@@ -1,0 +1,18 @@
+{
+  "account_id": "00000000000000000000000000000000",
+  "zone_id": "11111111111111111111111111111111",
+  "tunnel_id": "00000000-0000-4000-8000-000000000001",
+  "hostname": "relay.example.invalid",
+  "ws_path": "/example-relay",
+  "config": {
+    "ingress": [
+      {
+        "hostname": "relay.example.invalid",
+        "service": "http://127.0.0.1:10000"
+      },
+      {
+        "service": "http_status:404"
+      }
+    ]
+  }
+}

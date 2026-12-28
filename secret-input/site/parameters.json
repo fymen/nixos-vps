@@ -1,0 +1,50 @@
+{
+  "example": true,
+  "hosts": {
+    "104-vps": {
+      "username": "root",
+      "rootKeys": [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA example"
+      ],
+      "wanMac": "02:00:00:00:00:01",
+      "lanMac": "02:00:00:00:00:02",
+      "wanAddress": "192.0.2.10/26",
+      "wanGateway": "192.0.2.1",
+      "lanAddress": "192.0.2.130/26",
+      "adminName": "admin",
+      "extraName": "operator"
+    },
+    "oracle-vps": {
+      "username": "admin",
+      "rootKeys": [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA example"
+      ],
+      "tsubasaAddress": "192.0.2.20"
+    },
+    "racknerd-vps": {
+      "username": "admin",
+      "rootKeys": [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA example"
+      ],
+      "publicIPv4": "198.51.100.10",
+      "gateway4": "198.51.100.1",
+      "gateway6": "2001:db8:1::1",
+      "tsubasaAddress": "198.51.100.10"
+    },
+    "vps": {
+      "username": "admin",
+      "rootKeys": [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA example"
+      ],
+      "userKeys": [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA example"
+      ],
+      "acmeEmail": "admin@example.invalid",
+      "domain": "site.example.invalid"
+    }
+  },
+  "git": {
+    "name": "Example User",
+    "email": "example@example.invalid"
+  }
+}
