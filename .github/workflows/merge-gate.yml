@@ -9,15 +9,14 @@ on:
     types: [edited, closed, reopened]
   workflow_run:
     workflows: [Nix checks]
-    types: [completed]
+    types: [requested, in_progress, completed]
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      pr:
-        description: PR number to recheck (empty = all open PRs)
-        required: false
-        type: string
+
+concurrency:
+  group: trusted-merge-gate
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -41,4 +40,4 @@ jobs:
       - name: Validate current authorization and review
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B scripts/merge_gate.py
+        run: python3 -I -B scripts/merge_gate.py

@@ -5,7 +5,6 @@ import os
 import re
 import sys
 import urllib.request
-from pathlib import Path
 
 REPO = "fymen/nixos-vps"
 REPO_ID = 1515000169
@@ -14,8 +13,12 @@ REVIEW_APP_ID = 1144995
 CI_WORKFLOW_ID = 471433934
 CONTEXT = "agent-review"
 APPROVE = "LIN APPROVE AUTO-MERGE "
-REVOKE = "LIN REVOKE AUTO-MERGE"
+MANUAL = "LIN APPROVE MANUAL-MERGE "
+REVOKE = "LIN REVOKE MERGE"
 ATTEST = "LIN-MERGE-GATE-V1 "
+RULESET_APPROVAL = "LIN RULESETS NO-BYPASS "
+RULESET_REVOKE = "LIN REVOKE RULESETS"
+BOOTSTRAP_ISSUE = 5
 SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -38,14 +41,10 @@ def unchanged(comment):
 
 
 def protected_path(name):
-    # Bootstrap, policy, credentials and production/publishing changes are manual.
-    return (name in {"AGENTS.md", "WORKFLOW.md", "flake.lock",
-                     "scripts/merge_gate.py", "scripts/test_merge_gate.py",
-                     "scripts/comin_accept.py", "scripts/inventory.py"}
-            or name.startswith((".github/", "secret-input/", "hosts/", "system/"))
-            or name == "flake.nix"
-            or name.startswith(("packages/", "profiles/", "config/", "checks/", "inventory/"))
-            or name.endswith((".age", ".pem", ".key")))
+    # Start with non-executable prose only; every unknown or policy path is manual.
+    return not (name == "README.org" or
+                (re.fullmatch(r"docs/[A-Za-z0-9_-]+\.(org|md)", name)
+                 and name not in {"docs/merge-gate.org", "docs/architecture.org"}))
 
 
 def require(ok, reason):
@@ -68,16 +67,21 @@ def evaluate(pr, issue, approvals, reviews, paths, main, compare, runs, jobs, ch
             "base moved; update branch and repeat CI/review")
     require(issue["state"] == "open" and "pull_request" not in issue,
             "linked issue is not open")
-    require(paths and not any(protected_path(p) for p in paths),
-            "protected or empty change; manual decision required")
+    require(paths, "empty change; manual decision required")
     digest = scope_hash(issue)
     authority = latest(c for c in approvals
                        if is_id(c, "user", OWNER_ID)
                        and not c.get("performed_via_github_app")
-                       and c["body"].startswith((APPROVE, REVOKE)))
-    require(unchanged(authority) and
-            authority["body"] == APPROVE + digest + " NO-DEPLOY",
-            "missing, revoked, edited or stale explicit owner authorization")
+                       and c["body"].startswith((APPROVE, MANUAL, REVOKE, "LIN REVOKE AUTO-MERGE")))
+    require(unchanged(authority), "missing, revoked or edited owner authorization")
+    if authority["body"] == APPROVE + digest + " NO-DEPLOY":
+        mode = "AUTO"
+        require(not any(protected_path(p) for p in paths),
+                "protected change; explicit manual authorization required")
+    else:
+        require(authority["body"] == MANUAL + digest + " HEAD=" + head + " NO-DEPLOY",
+                "missing, revoked, edited or stale explicit owner authorization")
+        mode = "MANUAL"
     # Only a comment by the verified Connector app is an attestation.
     evidence = latest(c for c in reviews
                       if is_id(c, "performed_via_github_app", REVIEW_APP_ID)
@@ -101,12 +105,13 @@ def evaluate(pr, issue, approvals, reviews, paths, main, compare, runs, jobs, ch
         "head": head, "base": main, "scope_sha256": digest,
         "approval_comment_id": authority["id"], "result": "PASS",
         "ci_run_id": run["id"], "ci_run_attempt": run["run_attempt"],
-        "scope_match": True,
+        "scope_match": True, "mode": mode,
     } and evidence["created_at"] >= max(authority["created_at"], run["updated_at"]),
         "review is stale, rejected, or outside approved scope")
-    run_jobs = jobs(run["id"])
+    run_jobs = jobs(run["id"], run["run_attempt"])
     require(run_jobs and all(j["status"] == "completed" and j["conclusion"] == "success"
-                             for j in run_jobs)
+                             and j.get("run_attempt") == run["run_attempt"]
+                             and j["head_sha"] == head for j in run_jobs)
             and any(j["name"] == "public-inputs" and j["head_sha"] == head
                     for j in run_jobs),
             "CI jobs are missing, pending or unsuccessful")
@@ -115,7 +120,7 @@ def evaluate(pr, issue, approvals, reviews, paths, main, compare, runs, jobs, ch
             and any(c["name"] == "public-inputs" and c["head_sha"] == head
                     and (c.get("app") or {}).get("id") == 15368 for c in check_runs),
             "latest check runs are missing, pending or unsuccessful")
-    return "PASS: exact head, main, owner scope, independent review and CI"
+    return f"PASS {mode}: exact head, main, owner scope, independent review and CI"
 
 
 class GitHub:
@@ -168,7 +173,7 @@ class GitHub:
             self.request(f"/compare/{main}...{head}"),
             self.pages(f"/actions/workflows/{CI_WORKFLOW_ID}/runs"
                        f"?head_sha={head}&event=pull_request", "workflow_runs"),
-            lambda run_id: self.pages(f"/actions/runs/{run_id}/jobs", "jobs"),
+            lambda run_id, attempt: self.pages(f"/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"),
             self.pages(f"/commits/{head}/check-runs?filter=latest", "check_runs"),
         ), main
 
@@ -180,6 +185,8 @@ class GitHub:
             return
         head = pr["head"]["sha"]
         require(SHA.fullmatch(head), "invalid commit")
+        self.request(f"/statuses/{head}", {"state": "pending", "context": CONTEXT,
+                                             "description": "Rechecking current gate evidence"})
         state = "failure"
         description = "Authorization, review or CI unavailable; no merge"
         try:
@@ -188,6 +195,12 @@ class GitHub:
             require(current["state"] == "open" and current["head"]["sha"] == head
                     and current["base"]["sha"] == verified_main and
                     self.main() == verified_main, "PR or main changed")
+            require(self.verify(current) == (description, verified_main),
+                    "authorization, review or CI changed during verification")
+            last = self.request(f"/pulls/{number}")
+            require(last["state"] == "open" and last["head"]["sha"] == head
+                    and last["base"]["sha"] == verified_main and self.main() == verified_main,
+                    "PR or main changed during verification")
             state = "success"
         except ValueError as error:
             description = str(error)
@@ -201,25 +214,93 @@ class GitHub:
 
 
 def verify_rules(rules):
-    require(any(r["type"] == "pull_request" for r in rules),
-            "required pull requests not enforced")
-    require(any(r["type"] == "non_fast_forward" for r in rules)
-            and any(r["type"] == "deletion" for r in rules),
-            "existing protection missing")
-    require(any(r["type"] == "required_status_checks"
-                and r["parameters"]["strict_required_status_checks_policy"]
-                and all(any(c["context"] == name and c.get("integration_id") == 15368
-                            for c in r["parameters"]["required_status_checks"])
-                        for name in ("public-inputs", CONTEXT))
-                for r in rules), "strict trusted required checks not enforced")
+    # The same active ruleset must enforce every requirement; do not assemble
+    # a false guarantee from unrelated rulesets with different bypass actors.
+    by_id = {}
+    for rule in rules:
+        if (rule.get("ruleset_source_type") == "Repository"
+                and rule.get("ruleset_source") == REPO and rule.get("ruleset_id")):
+            by_id.setdefault(rule["ruleset_id"], []).append(rule)
+    for rule_id, group in by_id.items():
+        types = {r["type"] for r in group}
+        if not {"pull_request", "deletion", "non_fast_forward"} <= types:
+            continue
+        if any(r["type"] == "required_status_checks"
+               and r["parameters"]["strict_required_status_checks_policy"]
+               and all(any(c["context"] == name and c.get("integration_id") == 15368
+                           for c in r["parameters"]["required_status_checks"])
+                       for name in ("public-inputs", CONTEXT))
+               for r in group):
+            return rule_id
+    raise ValueError("strict trusted required PR and checks not enforced in one ruleset")
+
+
+def ruleset_fingerprint(rules, details, rule_id):
+    # The public detail omits bypass actors without write access. Lock the
+    # exact administrator-verified version to an independently human-signed
+    # fingerprint, never infer an empty list from a missing field.
+    require(all(r.get("ruleset_source_type") == "Repository"
+                and r.get("ruleset_source") == REPO and r.get("ruleset_id")
+                for r in rules), "inherited or unknown applicable ruleset")
+    applicable = {r["ruleset_id"] for r in rules}
+    require(applicable == set(details), "applicable rulesets changed")
+    fields = ("id", "name", "source_type", "source", "target", "enforcement",
+              "conditions", "rules", "created_at", "updated_at")
+    records = []
+    for ident in sorted(applicable):
+        detail = details[ident]
+        require(all(k in detail and detail[k] is not None for k in fields)
+                and detail["id"] == ident and detail["source_type"] == "Repository"
+                and detail["source"] == REPO and detail["target"] == "branch"
+                and detail["enforcement"] == "active" and detail["updated_at"]
+                and detail["created_at"], "ruleset detail or version unavailable")
+        if ident == rule_id and "bypass_actors" in detail:
+            require(detail["bypass_actors"] == [], "strict ruleset has bypass actors")
+        records.append({k: detail[k] for k in fields})
+    snapshot = {"repository_id": REPO_ID, "strict_ruleset_id": rule_id,
+                "strict_no_bypass_at_admin_verification": True, "rulesets": records}
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def verify_ruleset_attestation(comments, digest):
+    owner = latest(c for c in comments
+                   if is_id(c, "user", OWNER_ID)
+                   and not c.get("performed_via_github_app")
+                   and c["body"].startswith((RULESET_APPROVAL, RULESET_REVOKE)))
+    require(unchanged(owner) and owner["body"] == RULESET_APPROVAL + digest,
+            "missing, revoked, edited or changed ruleset version attestation")
+
+
+def current_ruleset(gh):
+    require(gh.request("")["id"] == REPO_ID, "wrong repository identity")
+    rules = gh.request("/rules/branches/main")
+    rule_id = verify_rules(rules)
+    details = {ident: gh.request(f"/rulesets/{ident}")
+               for ident in {r["ruleset_id"] for r in rules}}
+    return ruleset_fingerprint(rules, details, rule_id), rule_id, details[rule_id]
+
+
+def verify_protection(gh):
+    digest, rule_id, _ = current_ruleset(gh)
+    verify_ruleset_attestation(gh.pages(f"/issues/{BOOTSTRAP_ISSUE}/comments"), digest)
+    return digest, rule_id
+
+
+def describe_ruleset():
+    gh = GitHub(os.environ.get("GH_TOKEN"))
+    digest, rule_id, detail = current_ruleset(gh)
+    print(json.dumps({"strict_ruleset_id": rule_id, "version_sha256": digest,
+                      "verified_no_bypass_visible": detail.get("bypass_actors") == []}))
 
 
 def verify_for_merge(number):
     """Read-only fresh verification for the separate Dot merge actuator."""
     gh = GitHub(os.environ.get("GH_TOKEN"))
-    verify_rules(gh.request("/rules/branches/main"))
+    protection = verify_protection(gh)
     pr = gh.request(f"/pulls/{number}")
     description, main = gh.verify(pr)
+    require(description.startswith("PASS AUTO:"), "manual approval cannot authorize automatic merge")
     head = pr["head"]["sha"]
     statuses = gh.pages(f"/commits/{head}/statuses")
     latest_status = next((s for s in statuses if s["context"] == CONTEXT), None)
@@ -230,6 +311,8 @@ def verify_for_merge(number):
     require(current["state"] == "open" and current["head"]["sha"] == head
             and current["base"]["sha"] == main and gh.main() == main
             and current["mergeable"] is True, "PR is not currently mergeable")
+    require(gh.verify(current) == (description, main), "gate evidence changed")
+    require(verify_protection(gh) == protection, "ruleset changed")
     print(json.dumps({"pr": number, "head": head, "base": main,
                       "draft": current["draft"], "result": description}))
 
@@ -238,24 +321,19 @@ def run():
     if os.environ.get("GITHUB_REPOSITORY") != REPO:
         raise ValueError("wrong repository")
     gh = GitHub(os.environ["GH_TOKEN"])
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    # PR events are scoped to one PR; issue/CI/main changes recompute all open
-    # same-repository candidates, invalidating stale authorization or base.
-    if "pull_request" in event:
-        gh.publish(event["pull_request"]["number"])
-    elif event.get("issue", {}).get("pull_request"):
-        gh.publish(event["issue"]["number"])
-    elif event.get("inputs", {}).get("pr"):
-        gh.publish(int(event["inputs"]["pr"]))
-    else:
-        for pr in gh.pages("/pulls?state=open&base=main"):
-            gh.publish(pr["number"])
+    # Every event recomputes all open candidates. Concurrency may coalesce
+    # pending events but the next run observes the complete latest state.
+    for pr in gh.pages("/pulls?state=open&base=main"):
+        gh.publish(pr["number"])
+
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--verify":
         verify_for_merge(int(sys.argv[2]))
+    elif sys.argv[1:] == ["--ruleset-digest"]:
+        describe_ruleset()
     elif len(sys.argv) == 1:
         run()
     else:
-        raise SystemExit("usage: merge_gate.py [--verify PR]")
+        raise SystemExit("usage: merge_gate.py [--verify PR | --ruleset-digest]")
