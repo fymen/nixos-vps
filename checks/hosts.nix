@@ -9,7 +9,6 @@ let
   opens = rules: port: builtins.elem port rules.allowedTCPPorts
     || lib.any (range: range.from <= port && port <= range.to) rules.allowedTCPPortRanges;
   stateVersions = {
-    vps = "25.05";
     oracle-vps = "26.05";
     racknerd-vps = "26.05";
     "104-vps" = "26.11";

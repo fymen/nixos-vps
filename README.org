@@ -9,9 +9,8 @@
 | 104-vps | [[file:hosts/104-vps/configuration.nix][配置]] | 未移交 |
 | oracle-vps | [[file:hosts/oracle-vps/configuration.nix][配置]] | 未移交 |
 | racknerd-vps | [[file:hosts/racknerd-vps/configuration.nix][配置]] | 未移交 |
-| vps | [[file:hosts/vps/configuration.nix][配置]] | 未移交 |
 
-公开默认 =secret-input= 合成示例，无真实网络值、磁盘标识、SSH 公钥或密文，可检查四台候选但不导出可部署 =nixosConfigurations=。真实主参和原样 age 密文由独立私有 =vps-secrets= 输入提供，仅在可信机器用已提交版本显式 override。生产尚未移交，不激活。Tencent Ubuntu/Forgejo 不属 NixOS 配置范围。
+公开默认 =secret-input= 合成示例，无真实网络值、磁盘标识、SSH 公钥或密文，可检查三台候选但不导出可部署 =nixosConfigurations=。真实主参和原样 age 密文由独立私有 =vps-secrets= 输入提供，仅在可信机器用已提交版本显式 override。生产尚未移交，不激活。Tencent Ubuntu/Forgejo 不属 NixOS 配置范围。
 
 * 验证
 #+begin_src sh
@@ -20,7 +19,7 @@ python3 -B -m unittest discover -s scripts
 nix flake check --offline --no-update-lock-file -L
 #+end_src
 
-公开 CI 检查四台合成候选、语法及回归，不激活。真实输入须在可信环境运行 =nix flake check --offline --no-write-lock-file --override-input vps-secrets git+file://<private-repo>?rev=<verified-commit> -L=；完整闭环分别验证求值、系统构建、发布、激活和实机验收。
+公开 CI 检查三台合成候选、语法及回归，不激活。真实输入须在可信环境运行 =nix flake check --offline --no-write-lock-file --override-input vps-secrets git+file://<private-repo>?rev=<verified-commit> -L=；完整闭环分别验证求值、系统构建、发布、激活和实机验收。
 
 * 维护
 Issue 默认待确认；授权后才放行。先 Draft PR，再检查和人工评审。GitHub Actions 仅执行只读 CI。工作流约定见 [[file:WORKFLOW.md][WORKFLOW]]，Symphony 连接和专用凭证尚未启用。
