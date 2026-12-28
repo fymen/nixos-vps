@@ -65,7 +65,7 @@ push main, deploy, change workflows, modify privileges or dispatch other issues.
 3. Run git diff --check, inspect new files, and run relevant direct tests. For VPS
    code run python3 -B -m unittest discover -s scripts.
    For Nix syntax use nix-instantiate --store dummy:// --parse. The shell has no daemon.
-   CI runs credential-free vps host assertions, syntax and regression checks on the PR. Other host checks require a trusted encrypted input. Require trusted full
+   CI runs credential-free synthetic assertions for all three maintained candidates, syntax and regression checks. Real-input validation requires a trusted encrypted input. Require trusted full
    flake validation for shared or flake changes and host checks for configuration before
    acceptance. Record pending checks separately. Do not claim builds or deployment.
    Fix failures in scope. Stop on recurring failures or external blockers.
@@ -81,3 +81,9 @@ push main, deploy, change workflows, modify privileges or dispatch other issues.
    or decision to issues/{{ issue.id }}/labels and verify it. As your last action
    DELETE /repos/fymen/nixos-vps/issues/{{ issue.id }}/labels/ready.
    Preserve unrelated labels and leave the issue open. Never republish on write failure.
+
+Independent review and automatic merge are separate from this Developer workflow.
+The Developer never merges. After the protected-main gate is explicitly activated,
+only the separate actuator may merge a PR with exact owner auto-merge authorization,
+current CI and verified independent review; see docs/merge-gate.org. Production
+publication and all protected changes remain separately authorized.
