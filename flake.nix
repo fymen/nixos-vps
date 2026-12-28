@@ -109,9 +109,12 @@
       }) hosts;
 
       lib.publicHostChecks = inputs.self.lib.hostChecks;
-      checks.x86_64-linux = import ./checks/default.nix {
-        pkgs = nixpkgs.legacyPackages.x86_64-linux;
-        hostChecks = inputs.self.lib.hostChecks;
-      };
+      checks.x86_64-linux =
+        # The public example may evaluate candidates, but must never export deployable hosts.
+        assert (!example || builtins.attrNames inputs.self.nixosConfigurations == []);
+        import ./checks/default.nix {
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+          hostChecks = inputs.self.lib.hostChecks;
+        };
     };
 }
