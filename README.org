@@ -24,4 +24,4 @@ nix flake check --offline --no-update-lock-file -L
 * 维护
 Issue 默认待确认；授权后才放行。先 Draft PR，再检查和独立评审。公开 CI 不部署、只读检查；受信 main 的门禁 workflow 仅以最小权限查询证据、写门禁状态。工作流约定见 [[file:WORKFLOW.md][WORKFLOW]]；云端派工与独立审查不需常驻 Controller。
 
-自动合并门禁和启用条件见 [[file:docs/merge-gate.org][自动合并门禁]]；经典 main 保护及专用只读身份已验收；RackNerd 一次性合并执行器仅为候选，仍需独立审查、另行凭据与真实正负例验收。自动合并保持关闭。生产发布仍须单独授权。
+自动合并门禁和启用条件见 [[file:docs/merge-gate.org][自动合并门禁]]；日常自动合并仅在 main 原生保护、独立证据读取与保护读取身份、仓主对固定执行器的另行启用授权以及真实未授权拒绝和合法合并正负例验收均满足后启用。首次合法正例仍须单独授权；每次合并均须核对仓主对本工单的精确范围授权、独立 Reviewer PASS 与最新 CI 全绿，实时验收和启用状态以 [[https://github.com/fymen/nixos-vps/issues/5][Issue #5]] 为准。生产发布仍须单独授权。
