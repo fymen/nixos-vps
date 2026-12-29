@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -88,6 +89,30 @@ def candidates(gh, base):
     return sorted(eligible)
 
 
+def strict_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def reject_constant(value):
+    raise ValueError("nonfinite JSON number")
+
+
+def finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("nonfinite JSON number")
+    return number
+
+
+def exact_repo_ids(value):
+    return type(value) is list and len(value) == 1 and type(value[0]) is int and value[0] == gate.REPO_ID
+
+
 class Broker:
     """Trusted external program contract, not a credential issuer implementation."""
     def __init__(self, executable, ca_file):
@@ -101,7 +126,8 @@ class Broker:
             result = subprocess.run([str(self.executable), operation, role], input=data,
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     env=self.env, timeout=30, check=True)
-            return json.loads(result.stdout)
+            return json.loads(result.stdout, object_pairs_hook=strict_pairs,
+                              parse_constant=reject_constant, parse_float=finite_float)
         except Exception:
             raise Uncertain("broker operation unconfirmed") from None
 
@@ -114,9 +140,9 @@ class Broker:
         try:
             now = datetime.now(timezone.utc)
             expiry = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
-            gate.require(row["repository_ids"] == [gate.REPO_ID]
+            gate.require(exact_repo_ids(row["repository_ids"])
                          and row["permissions"] == ROLE_PERMISSIONS[role]
-                         and row["installation_repository_ids"] == [gate.REPO_ID]
+                         and exact_repo_ids(row["installation_repository_ids"])
                          and row["installation_permissions"] == ROLE_PERMISSIONS[role]
                          and row["repository_selection"] == "selected"
                          and type(row["installation_id"]) is int and row["installation_id"] > 0
@@ -124,7 +150,8 @@ class Broker:
                          "unverified credential scope or expiry")
             yield token, row["installation_id"], expiry
         finally:
-            if self.call("revoke", role, token) != {"revoked": True}:
+            response = self.call("revoke", role, token)
+            if type(response) is not dict or set(response) != {"revoked"} or response["revoked"] is not True:
                 raise Uncertain("credential revocation unconfirmed")
 
 

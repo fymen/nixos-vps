@@ -353,6 +353,57 @@ class ScheduleTests(unittest.TestCase):
         self.assertFalse((self.directory / scheduler.HALT).exists())
         self.assert_no_write()
 
+    def malformed_read_only_revocation(self, payload):
+        def broker(operation, role, token=None):
+            if operation == "revoke" and role == "protection":
+                # Through the real broker parser, using a synthetic wire response.
+                self.assertTrue((self.directory / scheduler.HALT).is_file())
+                self.events.append((operation, role))
+                with patch.object(scheduler.subprocess, "run", return_value=Mock(stdout=payload)):
+                    return BROKER_CALL(scheduler.Broker(Path("/trusted/broker"), Path("/trusted/ca")),
+                                       operation, role, token)
+            return self.broker_call(operation, role, token)
+        with patch.object(scheduler.Broker, "call", side_effect=broker):
+            self.assertEqual(self.run_cli(False)[0], 1)
+        self.assertIn(("revoke", "evidence"), self.events)
+        self.assertTrue((self.directory / scheduler.HALT).is_file())
+        count = len(self.events)
+        self.assertEqual(self.run_cli(False)[0], 1)
+        self.assertEqual(self.run_cli(True)[0], 1)
+        self.assertEqual(len(self.events), count)
+        self.assert_no_write()
+
+    def test_read_only_numeric_integer_revocation_rejected(self):
+        self.malformed_read_only_revocation(b'{"revoked":1}')
+
+    def test_read_only_numeric_float_revocation_rejected(self):
+        self.malformed_read_only_revocation(b'{"revoked":1.0}')
+
+    def test_read_only_duplicate_revocation_key_rejected(self):
+        self.malformed_read_only_revocation(b'{"revoked":false,"revoked":true}')
+
+    def test_read_only_nonfinite_revocation_rejected(self):
+        self.malformed_read_only_revocation(b'{"revoked":NaN}')
+
+    def test_read_only_overflow_revocation_rejected(self):
+        self.malformed_read_only_revocation(b'{"revoked":1e999}')
+
+    def test_exact_numeric_installation_metadata_rejected_and_revoked(self):
+        self.values["protection"]["installation_repository_ids"] = [float(gate.REPO_ID)]
+        self.assertEqual(self.run_cli(False)[0], 1)
+        self.assertIn(("revoke", "protection"), self.events)
+        self.assertIn(("revoke", "evidence"), self.events)
+        self.assertFalse((self.directory / scheduler.HALT).exists())
+        self.assert_no_write()
+
+    def test_known_token_invalid_metadata_still_revoked(self):
+        del self.values["protection"]["expires_at"]
+        self.assertEqual(self.run_cli(False)[0], 1)
+        self.assertIn(("revoke", "protection"), self.events)
+        self.assertIn(("revoke", "evidence"), self.events)
+        self.assertFalse((self.directory / scheduler.HALT).exists())
+        self.assert_no_write()
+
     def test_broker_wire_protocol_no_secret_arguments(self):
         broker = scheduler.Broker(Path("/trusted/broker"), Path("/trusted/ca"))
         with patch.object(scheduler.subprocess, "run", return_value=Mock(stdout=b'{"revoked":true}')) as run:
