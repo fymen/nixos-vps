@@ -160,63 +160,161 @@ class GateTests(unittest.TestCase):
 
 class ProtectionTests(unittest.TestCase):
     def setUp(self):
-        self.rules = [{"type": "pull_request"}, {"type": "deletion"},
-                      {"type": "non_fast_forward"},
-                      {"type": "required_status_checks", "parameters": {
-                         "strict_required_status_checks_policy": True,
-                         "required_status_checks": [
-                             {"context": "agent-review", "integration_id": 15368},
-                             {"context": "public-inputs", "integration_id": 15368}]}}]
-        for rule in self.rules:
-            rule.update(ruleset_source_type="Repository", ruleset_source=gate.REPO, ruleset_id=42)
+        self.repo = {"id": gate.REPO_ID, "full_name": gate.REPO,
+                     "owner": {"id": gate.OWNER_ID, "type": "User"},
+                     "default_branch": "main"}
+        self.protection = {
+            "required_status_checks": {
+                "strict": True, "contexts": ["public-inputs", "agent-review"],
+                "checks": [{"context": "public-inputs", "app_id": 15368},
+                           {"context": "agent-review", "app_id": 15368}]},
+            "enforce_admins": {"enabled": True},
+            "required_pull_request_reviews": {
+                "required_approving_review_count": 0,
+                "dismiss_stale_reviews": False, "require_code_owner_reviews": False,
+                "require_last_push_approval": False},
+            "allow_deletions": {"enabled": False}, "allow_force_pushes": {"enabled": False},
+        }
+        self.rules = [{"type": kind, "ruleset_source_type": "Repository",
+                       "ruleset_source": gate.REPO, "ruleset_id": gate.LEGACY_RULESET_ID}
+                      for kind in ("deletion", "non_fast_forward")]
 
-    def test_protected_main(self):
-        self.assertEqual(gate.verify_rules(self.rules), 42)
+    def fingerprint(self):
+        return gate.classic_fingerprint(self.repo, self.protection, self.rules)
+
+    def deny(self, reason):
+        with self.assertRaisesRegex(ValueError, reason):
+            self.fingerprint()
+
+    def test_protected_personal_main_without_org_only_fields(self):
+        self.assertEqual(len(self.fingerprint()), 64)
+        self.protection["restrictions"] = None
+        self.assertEqual(len(self.fingerprint()), 64)
+
+    def test_wrong_owner_org_or_default_branch_denied(self):
+        self.repo["owner"]["type"] = "Organization"
+        self.deny("identity")
+        self.repo["owner"]["type"] = "User"
+        self.repo["owner"]["id"] = 0
+        self.deny("identity")
+        self.repo["owner"]["id"] = gate.OWNER_ID
+        self.repo["default_branch"] = "not-main"
+        self.deny("identity")
 
     def test_loose_or_untrusted_checks_are_denied(self):
-        self.rules[-1]["parameters"]["strict_required_status_checks_policy"] = False
-        with self.assertRaisesRegex(ValueError, "strict"):
-            gate.verify_rules(self.rules)
-        self.rules[-1]["parameters"]["strict_required_status_checks_policy"] = True
-        self.rules[-1]["parameters"]["required_status_checks"][0]["integration_id"] = None
-        with self.assertRaisesRegex(ValueError, "strict"):
-            gate.verify_rules(self.rules)
+        status = self.protection["required_status_checks"]
+        status["strict"] = False
+        self.deny("strict")
+        status["strict"] = True
+        status["checks"][0]["app_id"] = None
+        self.deny("trusted app")
+        status["checks"][0]["app_id"] = 15368
+        status["checks"].append({"context": "public-inputs", "app_id": 15368})
+        self.deny("checks")
 
     def test_missing_pull_request_protection_denied(self):
-        with self.assertRaisesRegex(ValueError, "required PR"):
-            gate.verify_rules(self.rules[1:])
+        del self.protection["required_pull_request_reviews"]
+        self.deny("PR protection")
 
+    def test_native_approval_is_not_required(self):
+        reviews = self.protection["required_pull_request_reviews"]
+        for invalid in (False, 1, None, "0"):
+            with self.subTest(invalid=invalid):
+                reviews["required_approving_review_count"] = invalid
+                self.deny("no extra native approval")
+        reviews["required_approving_review_count"] = 0
+        reviews["require_last_push_approval"] = True
+        self.deny("no extra native approval")
 
-    def test_rules_cannot_be_combined_from_different_sets(self):
-        self.rules[0]["ruleset_id"] = 43
-        with self.assertRaisesRegex(ValueError, "one ruleset"):
-            gate.verify_rules(self.rules)
+    def test_admin_bypass_or_unsafe_push_delete_denied(self):
+        self.protection["enforce_admins"]["enabled"] = False
+        self.deny("admin enforcement")
+        self.protection["enforce_admins"]["enabled"] = True
+        self.protection["allow_force_pushes"]["enabled"] = True
+        self.deny("force-push")
+        self.protection["allow_force_pushes"]["enabled"] = False
+        del self.protection["allow_deletions"]
+        self.deny("deletion")
 
-    def test_ruleset_revision_is_human_attested(self):
-        detail = {"id": 42, "name": "strict", "target": "branch", "enforcement": "active",
-                  "source_type": "Repository", "source": gate.REPO, "conditions": {},
-                  "rules": self.rules, "created_at": DATE, "updated_at": DATE}
-        digest = gate.ruleset_fingerprint(self.rules, {42: detail}, 42)
-        with self.assertRaisesRegex(ValueError, "attestation"):
-            gate.verify_ruleset_attestation([], digest)
+    def test_pr_bypass_must_be_explicitly_empty_if_present(self):
+        reviews = self.protection["required_pull_request_reviews"]
+        for invalid in (None, {}, {"users": [], "teams": [], "apps": [{"id": 5}]},
+                        {"users": [], "teams": [], "apps": [], "unknown": []}):
+            with self.subTest(invalid=invalid):
+                reviews["bypass_pull_request_allowances"] = invalid
+                self.deny("bypass")
+        reviews["bypass_pull_request_allowances"] = {"users": [], "teams": [], "apps": []}
+        self.assertEqual(len(self.fingerprint()), 64)
+
+    def test_original_ruleset_protections_must_be_retained(self):
+        self.rules[0]["ruleset_id"] = 99999
+        self.deny("existing ruleset")
+
+    def test_fresh_protection_and_owner_activation_are_required(self):
+        digest = self.fingerprint()
         owner = {"id": 1, "user": {"id": gate.OWNER_ID}, "performed_via_github_app": None,
-                 "body": gate.RULESET_APPROVAL + digest, "created_at": DATE, "updated_at": DATE}
-        gate.verify_ruleset_attestation([owner], digest)
-        detail["updated_at"] = "2026-12-28T01:00:00.123Z"
-        moved = gate.ruleset_fingerprint(self.rules, {42: detail}, 42)
+                 "body": gate.PROTECTION_APPROVAL + digest, "created_at": DATE, "updated_at": DATE}
+        for approvals in ([], [dict(owner, body="LIN RULESETS NO-BYPASS " + digest)],
+                          [dict(owner, performed_via_github_app={"id": gate.REVIEW_APP_ID})],
+                          [dict(owner, updated_at="2026-12-28T01:00:00Z")],
+                          [owner, dict(owner, id=2, body=gate.PROTECTION_REVOKE)],
+                          [owner, dict(owner, id=2, body=gate.LEGACY_REVOKE)]):
+            with self.subTest(approvals=approvals):
+                with self.assertRaisesRegex(ValueError, "attestation"):
+                    gate.verify_protection_attestation(approvals, digest)
+        gate.verify_protection_attestation([owner], digest)
+        # Full returned policy matters even if each required constraint is valid.
+        self.protection["required_linear_history"] = {"enabled": True}
+        moved = self.fingerprint()
         self.assertNotEqual(digest, moved)
         with self.assertRaisesRegex(ValueError, "attestation"):
-            gate.verify_ruleset_attestation([owner], moved)
-        with self.assertRaisesRegex(ValueError, "attestation"):
-            gate.verify_ruleset_attestation([dict(owner, performed_via_github_app={"id": gate.REVIEW_APP_ID})], digest)
-        detail["bypass_actors"] = [{"actor_id": 1}]
-        with self.assertRaisesRegex(ValueError, "bypass"):
-            gate.ruleset_fingerprint(self.rules, {42: detail}, 42)
-        del detail["bypass_actors"]
-        del detail["updated_at"]
-        with self.assertRaisesRegex(ValueError, "version"):
-            gate.ruleset_fingerprint(self.rules, {42: detail}, 42)
+            gate.verify_protection_attestation([owner], moved)
 
+    def test_missing_or_shared_protection_credential_denied(self):
+        for env in ({}, {"GH_TOKEN": "fake", "GH_PROTECTION_TOKEN": "fake"}):
+            with self.subTest(env=env), patch.dict(gate.os.environ, env, clear=True):
+                with self.assertRaisesRegex(ValueError, "dedicated read-only"):
+                    gate.protection_client()
+        with patch.dict(gate.os.environ, {"GH_TOKEN": "fake", "GH_PROTECTION_TOKEN": "separate"}, clear=True):
+            client = gate.protection_client()
+            self.assertTrue(client.read_only)
+            with self.assertRaisesRegex(ValueError, "read-only"):
+                client.request("/statuses/" + HEAD, {"state": "success"})
+
+    def test_live_protection_read_failure_blocks_activation(self):
+        client = gate.GitHub("fake", read_only=True)
+        with patch.object(client, "request", side_effect=OSError("401")):
+            with self.assertRaises(OSError):
+                gate.current_protection(client)
+
+    def test_exact_classic_get_endpoints(self):
+        client = gate.GitHub("fake", read_only=True)
+        with patch.object(client, "request", side_effect=[self.repo, self.protection, self.rules]) as get:
+            self.assertEqual(gate.current_protection(client), self.fingerprint())
+            self.assertEqual([call.args for call in get.call_args_list],
+                             [("",), ("/branches/main/protection",), ("/rules/branches/main",)])
+
+    def test_verify_for_merge_requires_two_fresh_matching_protection_reads(self):
+        pr = {"number": 8, "state": "open", "head": {"sha": HEAD},
+              "base": {"sha": BASE}, "mergeable": True, "draft": True}
+        g = gate.GitHub(None)
+        with patch.object(g, "request", return_value=pr), \
+             patch.object(g, "main", return_value=BASE), \
+             patch.object(g, "pages", return_value=[{"context": gate.CONTEXT, "state": "success",
+                                                    "creator": {"login": "github-actions[bot]"}}]), \
+             patch.object(g, "verify", return_value=("PASS AUTO: evidence", BASE)), \
+             patch.object(gate, "GitHub", return_value=g), \
+             patch.object(gate, "protection_client", return_value=object()), \
+             patch.object(gate, "verify_protection", side_effect=["old", "changed"]) as verify:
+            with self.assertRaisesRegex(ValueError, "classic protection changed"):
+                gate.verify_for_merge(8)
+            self.assertEqual(verify.call_count, 2)
+            verify.reset_mock(side_effect=True)
+            verify.side_effect = ["old", "old"]
+            with patch("builtins.print") as emit:
+                gate.verify_for_merge(8)
+            self.assertEqual(verify.call_count, 2)
+            self.assertEqual(json.loads(emit.call_args.args[0])["head"], HEAD)
 
 
 class PublishTests(unittest.TestCase):

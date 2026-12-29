@@ -22,6 +22,6 @@ nix flake check --offline --no-update-lock-file -L
 公开 CI 检查三台合成候选、语法及回归，不激活。真实输入须在可信环境运行 =nix flake check --offline --no-write-lock-file --override-input vps-secrets git+file://<private-repo>?rev=<verified-commit> -L=；完整闭环分别验证求值、系统构建、发布、激活和实机验收。
 
 * 维护
-Issue 默认待确认；授权后才放行。先 Draft PR，再检查和人工评审。GitHub Actions 仅执行只读 CI。工作流约定见 [[file:WORKFLOW.md][WORKFLOW]]，Symphony 连接和专用凭证尚未启用。
+Issue 默认待确认；授权后才放行。先 Draft PR，再检查和独立评审。公开 CI 不部署、只读检查；受信 main 的门禁 workflow 仅以最小权限查询证据、写门禁状态。工作流约定见 [[file:WORKFLOW.md][WORKFLOW]]；云端派工与独立审查不需常驻 Controller。
 
-自动合并门禁和启用条件见 [[file:docs/merge-gate.org][自动合并门禁]]；开发无需常驻 Controller，生产发布仍须单独授权。
+自动合并门禁和启用条件见 [[file:docs/merge-gate.org][自动合并门禁]]；现有门禁已写状态，但经典 main 保护及专用只读凭据尚未实际验收，自动合并保持关闭。生产发布仍须单独授权。

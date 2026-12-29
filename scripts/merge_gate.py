@@ -16,8 +16,11 @@ APPROVE = "LIN APPROVE AUTO-MERGE "
 MANUAL = "LIN APPROVE MANUAL-MERGE "
 REVOKE = "LIN REVOKE MERGE"
 ATTEST = "LIN-MERGE-GATE-V1 "
-RULESET_APPROVAL = "LIN RULESETS NO-BYPASS "
-RULESET_REVOKE = "LIN REVOKE RULESETS"
+PROTECTION_APPROVAL = "LIN CLASSIC NO-BYPASS "
+PROTECTION_REVOKE = "LIN REVOKE CLASSIC"
+LEGACY_REVOKE = "LIN REVOKE RULESETS"
+LEGACY_RULESET_ID = 30700666
+CHECK_APP_ID = 15368
 BOOTSTRAP_ISSUE = 5
 SHA = re.compile(r"^[0-9a-f]{40}$")
 
@@ -124,13 +127,16 @@ def evaluate(pr, issue, approvals, reviews, paths, main, compare, runs, jobs, ch
 
 
 class GitHub:
-    def __init__(self, token):
+    def __init__(self, token, *, read_only=False):
         self.token = token
+        self.read_only = read_only
 
     def request(self, path, data=None):
+        require(not self.read_only or data is None, "protection client is read-only")
         headers = {"Accept": "application/vnd.github+json",
                    "Content-Type": "application/json",
-                   "User-Agent": "nixos-vps-merge-gate"}
+                   "User-Agent": "nixos-vps-merge-gate",
+                   "Cache-Control": "no-cache", "Pragma": "no-cache"}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
         req = urllib.request.Request(
@@ -213,91 +219,108 @@ class GitHub:
         print(f"PR {number}: {state}: {description[:140]}")
 
 
-def verify_rules(rules):
-    # The same active ruleset must enforce every requirement; do not assemble
-    # a false guarantee from unrelated rulesets with different bypass actors.
-    by_id = {}
-    for rule in rules:
-        if (rule.get("ruleset_source_type") == "Repository"
-                and rule.get("ruleset_source") == REPO and rule.get("ruleset_id")):
-            by_id.setdefault(rule["ruleset_id"], []).append(rule)
-    for rule_id, group in by_id.items():
-        types = {r["type"] for r in group}
-        if not {"pull_request", "deletion", "non_fast_forward"} <= types:
-            continue
-        if any(r["type"] == "required_status_checks"
-               and r["parameters"]["strict_required_status_checks_policy"]
-               and all(any(c["context"] == name and c.get("integration_id") == 15368
-                           for c in r["parameters"]["required_status_checks"])
-                       for name in ("public-inputs", CONTEXT))
-               for r in group):
-            return rule_id
-    raise ValueError("strict trusted required PR and checks not enforced in one ruleset")
+def classic_fingerprint(repo, protection, rules):
+    """Validate the exact known personal repository's classic protection.
 
-
-def ruleset_fingerprint(rules, details, rule_id):
-    # The public detail omits bypass actors without write access. Lock the
-    # exact administrator-verified version to an independently human-signed
-    # fingerprint, never infer an empty list from a missing field.
-    require(all(r.get("ruleset_source_type") == "Repository"
-                and r.get("ruleset_source") == REPO and r.get("ruleset_id")
-                for r in rules), "inherited or unknown applicable ruleset")
-    applicable = {r["ruleset_id"] for r in rules}
-    require(applicable == set(details), "applicable rulesets changed")
-    fields = ("id", "name", "source_type", "source", "target", "enforcement",
-              "conditions", "rules", "created_at", "updated_at")
-    records = []
-    for ident in sorted(applicable):
-        detail = details[ident]
-        require(all(k in detail and detail[k] is not None for k in fields)
-                and detail["id"] == ident and detail["source_type"] == "Repository"
-                and detail["source"] == REPO and detail["target"] == "branch"
-                and detail["enforcement"] == "active" and detail["updated_at"]
-                and detail["created_at"], "ruleset detail or version unavailable")
-        if ident == rule_id and "bypass_actors" in detail:
-            require(detail["bypass_actors"] == [], "strict ruleset has bypass actors")
-        records.append({k: detail[k] for k in fields})
-    snapshot = {"repository_id": REPO_ID, "strict_ruleset_id": rule_id,
-                "strict_no_bypass_at_admin_verification": True, "rulesets": records}
+    The classic policy independently enforces all required checks, a PR,
+    and admin enforcement. The existing ruleset is an additional protection,
+    never evidence that classic bypass is absent.
+    """
+    require(repo.get("id") == REPO_ID and repo.get("full_name") == REPO
+            and repo.get("owner", {}).get("id") == OWNER_ID
+            and repo.get("owner", {}).get("type") == "User"
+            and repo.get("default_branch") == "main",
+            "wrong personal repository identity")
+    status = protection.get("required_status_checks") or {}
+    expected = {"public-inputs", CONTEXT}
+    checks = status.get("checks")
+    require(status.get("strict") is True and isinstance(checks, list)
+            and len(checks) == len(expected)
+            and {c.get("context") for c in checks} == expected
+            and all(c.get("app_id") == CHECK_APP_ID for c in checks)
+            and isinstance(status.get("contexts"), list)
+            and len(status["contexts"]) == len(expected)
+            and set(status["contexts"]) == expected,
+            "classic strict required checks or trusted app mismatch")
+    require((protection.get("enforce_admins") or {}).get("enabled") is True,
+            "classic admin enforcement required")
+    reviews = protection.get("required_pull_request_reviews")
+    require(isinstance(reviews, dict)
+            and type(reviews.get("required_approving_review_count")) is int
+            and reviews["required_approving_review_count"] == 0
+            and all(reviews.get(k) is False for k in
+                    ("dismiss_stale_reviews", "require_code_owner_reviews", "require_last_push_approval")),
+            "classic PR protection required; no extra native approval")
+    # GitHub only permits PR bypass allowances on organization-owned repos.
+    # The probed personal repository omits this field. If ever returned,
+    # reject nonempty, malformed, incomplete or unknown allowance data.
+    if "bypass_pull_request_allowances" in reviews:
+        bypass = reviews["bypass_pull_request_allowances"]
+        require(isinstance(bypass, dict)
+                and all(bypass.get(k) == [] for k in ("users", "teams", "apps"))
+                and not (set(bypass) - {"users", "teams", "apps", "users_url", "teams_url", "apps_url", "url"}),
+                "classic PR bypass allowances are not empty")
+    # Push restrictions are organization-only; omission/null in this personal
+    # repo does not confer bypass of PR or admin enforcement.
+    require(protection.get("restrictions") is None, "classic push restrictions unexpected")
+    require(all((protection.get(k) or {}).get("enabled") is False
+                for k in ("allow_deletions", "allow_force_pushes")),
+            "classic deletion or force-push allowed or unavailable")
+    # Preserve the already-active old ruleset on main. Its publicly observable
+    # rule list is not used as a proof of bypass=[]; classic enforcement is.
+    require(isinstance(rules, list), "applicable rules unavailable")
+    retained = {r.get("type") for r in rules
+                if r.get("ruleset_id") == LEGACY_RULESET_ID
+                and r.get("ruleset_source_type") == "Repository"
+                and r.get("ruleset_source") == REPO}
+    require({"deletion", "non_fast_forward"} <= retained,
+            "existing ruleset protections are not retained")
+    snapshot = {"repository_id": REPO_ID, "owner_id": OWNER_ID,
+                "branch": "main", "classic_protection": protection,
+                "applicable_rules": sorted(rules, key=lambda r: json.dumps(r, sort_keys=True))}
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True,
                                      separators=(",", ":")).encode()).hexdigest()
 
 
-def verify_ruleset_attestation(comments, digest):
+def verify_protection_attestation(comments, digest):
     owner = latest(c for c in comments
                    if is_id(c, "user", OWNER_ID)
                    and not c.get("performed_via_github_app")
-                   and c["body"].startswith((RULESET_APPROVAL, RULESET_REVOKE)))
-    require(unchanged(owner) and owner["body"] == RULESET_APPROVAL + digest,
-            "missing, revoked, edited or changed ruleset version attestation")
+                   and c["body"].startswith((PROTECTION_APPROVAL, PROTECTION_REVOKE, LEGACY_REVOKE)))
+    require(unchanged(owner) and owner["body"] == PROTECTION_APPROVAL + digest,
+            "missing, revoked, edited or changed classic protection attestation")
 
 
-def current_ruleset(gh):
-    require(gh.request("")["id"] == REPO_ID, "wrong repository identity")
-    rules = gh.request("/rules/branches/main")
-    rule_id = verify_rules(rules)
-    details = {ident: gh.request(f"/rulesets/{ident}")
-               for ident in {r["ruleset_id"] for r in rules}}
-    return ruleset_fingerprint(rules, details, rule_id), rule_id, details[rule_id]
+def protection_client():
+    token = os.environ.get("GH_PROTECTION_TOKEN")
+    require(token and token != os.environ.get("GH_TOKEN"),
+            "dedicated read-only protection credential required")
+    return GitHub(token, read_only=True)
 
 
-def verify_protection(gh):
-    digest, rule_id, _ = current_ruleset(gh)
-    verify_ruleset_attestation(gh.pages(f"/issues/{BOOTSTRAP_ISSUE}/comments"), digest)
-    return digest, rule_id
+def current_protection(gh):
+    return classic_fingerprint(gh.request(""),
+                               gh.request("/branches/main/protection"),
+                               gh.request("/rules/branches/main"))
 
 
-def describe_ruleset():
-    gh = GitHub(os.environ.get("GH_TOKEN"))
-    digest, rule_id, detail = current_ruleset(gh)
-    print(json.dumps({"strict_ruleset_id": rule_id, "version_sha256": digest,
-                      "verified_no_bypass_visible": detail.get("bypass_actors") == []}))
+def verify_protection(gh, protection_gh):
+    digest = current_protection(protection_gh)
+    verify_protection_attestation(gh.pages(f"/issues/{BOOTSTRAP_ISSUE}/comments"), digest)
+    return digest
+
+
+def describe_protection():
+    digest = current_protection(protection_client())
+    print(json.dumps({"classic_main_sha256": digest,
+                      "legacy_ruleset_id": LEGACY_RULESET_ID}))
 
 
 def verify_for_merge(number):
     """Read-only fresh verification for the separate Dot merge actuator."""
-    gh = GitHub(os.environ.get("GH_TOKEN"))
-    protection = verify_protection(gh)
+    gh = GitHub(os.environ.get("GH_TOKEN"), read_only=True)
+    protection_gh = protection_client()
+    protection = verify_protection(gh, protection_gh)
     pr = gh.request(f"/pulls/{number}")
     description, main = gh.verify(pr)
     require(description.startswith("PASS AUTO:"), "manual approval cannot authorize automatic merge")
@@ -312,7 +335,7 @@ def verify_for_merge(number):
             and current["base"]["sha"] == main and gh.main() == main
             and current["mergeable"] is True, "PR is not currently mergeable")
     require(gh.verify(current) == (description, main), "gate evidence changed")
-    require(verify_protection(gh) == protection, "ruleset changed")
+    require(verify_protection(gh, protection_gh) == protection, "classic protection changed")
     print(json.dumps({"pr": number, "head": head, "base": main,
                       "draft": current["draft"], "result": description}))
 
@@ -331,9 +354,9 @@ def run():
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--verify":
         verify_for_merge(int(sys.argv[2]))
-    elif sys.argv[1:] == ["--ruleset-digest"]:
-        describe_ruleset()
+    elif sys.argv[1:] == ["--protection-digest"]:
+        describe_protection()
     elif len(sys.argv) == 1:
         run()
     else:
-        raise SystemExit("usage: merge_gate.py [--verify PR | --ruleset-digest]")
+        raise SystemExit("usage: merge_gate.py [--verify PR | --protection-digest]")
