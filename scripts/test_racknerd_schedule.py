@@ -258,11 +258,13 @@ class ScheduleTests(unittest.TestCase):
     def test_pending_after_restart_blocks_before_mint(self):
         (self.directory / "pending.jsonl").write_text("synthetic durable marker")
         self.assertEqual(self.run_cli(True)[0], 1)
+        self.assertEqual(self.run_cli(False)[0], 1)
         self.assertEqual(self.events, [])
 
     def test_interrupted_cycle_marker_blocks_after_restart(self):
         scheduler.begin_cycle(self.directory)
         self.assertEqual(self.run_cli(True)[0], 1)
+        self.assertEqual(self.run_cli(False)[0], 1)
         self.assertEqual(self.events, [])
 
     def test_unknown_child_failure_retains_marker_and_no_retry(self):
@@ -284,6 +286,72 @@ class ScheduleTests(unittest.TestCase):
         self.assertTrue((self.directory / scheduler.HALT).is_file())
         self.assertIn(("revoke", "protection"), self.events)
         self.assertIn(("revoke", "evidence"), self.events)
+
+    def test_closed_issue_skips_older_candidate(self):
+        old = copy.deepcopy(self.rows[0])
+        old["number"] = 4
+        self.rows.append(old)
+        original = act.snapshot
+        def snapshot(*args):
+            if args[2] == 4:
+                # Exercise exact semantic denial from linked issue state.
+                self.fixture.case.issue["state"] = "closed"
+                try:
+                    gate.evaluate(self.fixture.case.pr, self.fixture.case.issue,
+                                  [], [], self.fixture.case.paths, BASE,
+                                  self.fixture.case.compare, [], None, None)
+                finally:
+                    self.fixture.case.issue["state"] = "open"
+            return original(*args)
+        with patch.object(act, "snapshot", side_effect=snapshot):
+            self.assertEqual(self.run_cli(True)[0], 0)
+        self.mutation.assert_called_once()
+
+    def test_read_only_revocation_failure_blocks_both_modes(self):
+        def broker(operation, role, token=None):
+            self.assertTrue((self.directory / scheduler.HALT).is_file())
+            response = self.broker_call(operation, role, token)
+            if operation == "revoke" and role == "protection":
+                return {"revoked": False}
+            return response
+        with patch.object(scheduler.Broker, "call", side_effect=broker):
+            self.assertEqual(self.run_cli(False)[0], 1)
+        self.assertTrue((self.directory / scheduler.HALT).is_file())
+        count = len(self.events)
+        self.assertEqual(self.run_cli(False)[0], 1)
+        self.assertEqual(self.run_cli(True)[0], 1)
+        self.assertEqual(len(self.events), count)
+        self.assert_no_write()
+
+    def test_read_only_unknown_mint_blocks_both_modes(self):
+        def broker(operation, role, token=None):
+            self.assertTrue((self.directory / scheduler.HALT).is_file())
+            if operation == "mint" and role == "protection":
+                raise scheduler.Uncertain("broker operation unconfirmed")
+            return self.broker_call(operation, role, token)
+        with patch.object(scheduler.Broker, "call", side_effect=broker):
+            self.assertEqual(self.run_cli(False)[0], 1)
+        self.assertIn(("revoke", "evidence"), self.events)
+        self.assertTrue((self.directory / scheduler.HALT).is_file())
+        count = len(self.events)
+        self.assertEqual(self.run_cli(False)[0], 1)
+        self.assertEqual(self.run_cli(True)[0], 1)
+        self.assertEqual(len(self.events), count)
+        self.assert_no_write()
+
+    def test_read_only_interrupt_preserves_marker_across_restart(self):
+        with patch.object(scheduler.Broker, "call", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_cli(False)
+        self.assertTrue((self.directory / scheduler.HALT).is_file())
+        self.assertEqual(self.run_cli(False)[0], 1)
+        self.assertEqual(self.run_cli(True)[0], 1)
+        self.assertEqual(self.events, [])
+
+    def test_read_only_success_clears_only_cycle_marker(self):
+        self.assertEqual(self.run_cli(False)[0], 0)
+        self.assertFalse((self.directory / scheduler.HALT).exists())
+        self.assert_no_write()
 
     def test_broker_wire_protocol_no_secret_arguments(self):
         broker = scheduler.Broker(Path("/trusted/broker"), Path("/trusted/ca"))

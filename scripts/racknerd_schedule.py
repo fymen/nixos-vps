@@ -204,6 +204,7 @@ def poll(args, broker):
         # data (including any other ValueError) ends the cycle without minting.
         ordinary_denials = {
             "PR is not a ready, open, mergeable candidate",
+            "linked issue is not open",
             "missing, revoked or edited owner authorization",
             "missing, revoked, edited or stale explicit owner authorization",
             "protected change; explicit manual authorization required",
@@ -247,8 +248,10 @@ def poll(args, broker):
                      "merge identity not independent")
         gate.require(scheduler_authorization(gh, base, args.scheduler_sha256, True) == signature,
                      "scheduler authorization changed")
-        # The existing CLI repeats the entire gate, persists pending, issues one
-        # exact-head PUT, and verifies merged state, parents and live main.
+        # #12 is last checked here. The unchanged child repeats #5, #9 and
+        # issue gates, not #12; stopping an active unit is required for urgent
+        # revocation, followed by readback/reconciliation of any pending attempt.
+        # The child persists pending before one exact-head PUT and confirms it.
         try:
             return invoke(args, number, head, base, (evidence, protection, merge))
         except Exception:
@@ -280,8 +283,8 @@ def run(argv=None):
         configure_transport(args.ca_file)
         with scheduler_lock(args.state_dir):
             check_state(args.state_dir)
-            if args.execute:
-                begin_cycle(args.state_dir)
+            # Even read-only mint/revoke may leave an unresolved credential.
+            begin_cycle(args.state_dir)
             try:
                 answer = poll(args, Broker(args.broker, args.ca_file))
             except Uncertain:
@@ -290,12 +293,10 @@ def run(argv=None):
             except Exception:
                 # Ordinary failed read with all credentials revoked can stop this
                 # cycle without permanently blocking future read-only checks.
-                if args.execute:
-                    finish_cycle(args.state_dir)
+                finish_cycle(args.state_dir)
                 raise
             else:
-                if args.execute:
-                    finish_cycle(args.state_dir)
+                finish_cycle(args.state_dir)
         print(json.dumps(answer, sort_keys=True))
         return 0
     except Exception:
