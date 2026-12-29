@@ -28,7 +28,7 @@ pkgs.lib.mapAttrs (name: result:
       touch "$out"
     '';
     regression = pkgs.runCommand "vps-regression" {
-      nativeBuildInputs = [ pkgs.python3 ];
+      nativeBuildInputs = [ pkgs.python3 pkgs.openssl ];
     } ''
       cd ${source}
       python3 -B -m unittest discover -s scripts

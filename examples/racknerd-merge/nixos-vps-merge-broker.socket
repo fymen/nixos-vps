@@ -1,0 +1,11 @@
+[Unit]
+Description=Candidate local credential broker socket (not public)
+
+[Socket]
+ListenStream=/run/nixos-vps-merge-broker.sock
+Accept=yes
+SocketUser=root
+SocketGroup=nixos-vps-merge
+SocketMode=0660
+RemoveOnStop=yes
+MaxConnections=3

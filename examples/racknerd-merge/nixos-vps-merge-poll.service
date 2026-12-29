@@ -1,0 +1,25 @@
+[Unit]
+Description=Candidate one-shot GitHub merge poll (read only)
+Requires=nixos-vps-merge-broker.socket
+After=nixos-vps-merge-broker.socket
+
+[Service]
+Type=oneshot
+User=nixos-vps-merge
+Group=nixos-vps-merge
+StateDirectory=nixos-vps-merge
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+Restart=no
+KillMode=control-group
+Nice=10
+TimeoutStartSec=8min
+ExecStart=/trusted/python3 -I -B /trusted/scripts/racknerd_schedule.py --broker /trusted/broker-client --ca-file /trusted/ca --state-dir /var/lib/nixos-vps-merge --bundle-sha256 BUNDLE_PIN_PLACEHOLDER --scheduler-sha256 SCHEDULER_PIN_PLACEHOLDER
