@@ -1,0 +1,26 @@
+[Unit]
+Description=Candidate per-request App credential broker
+
+[Service]
+Type=oneshot
+User=nixos-vps-broker
+Group=nixos-vps-broker
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+Restart=no
+KillMode=control-group
+TimeoutStartSec=45s
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+LoadCredential=evidence.pem:/trusted-private/evidence.pem
+LoadCredential=protection.pem:/trusted-private/protection.pem
+LoadCredential=merge.pem:/trusted-private/merge.pem
+ExecStart=/trusted/python3 -I -B /trusted/scripts/racknerd_broker.py serve --config /trusted-private/app-pins.json --ca-file /trusted/ca --openssl /trusted/openssl
