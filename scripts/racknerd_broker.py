@@ -1,6 +1,8 @@
 """GitHub App credential broker candidate: one local socket request per process."""
 import argparse
 import base64
+from contextlib import contextmanager
+import errno
 from datetime import datetime, timezone, timedelta
 import importlib.util
 import json
@@ -9,6 +11,7 @@ from pathlib import Path
 import socket
 import ssl
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -77,6 +80,117 @@ def b64url(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=")
 
 
+ACL_ACCESS = "system.posix_acl_access"
+ACL_DEFAULT = "system.posix_acl_default"
+UNDEFINED_ID = 0xFFFFFFFF
+
+
+def acl_value(fd, name, *, unsupported_absent=False):
+    try:
+        return os.getxattr(fd, name)
+    except OSError as error:
+        # No POSIX ACL on this inode/filesystem. Other errors are unknown.
+        if error.errno == errno.ENODATA or (unsupported_absent and error.errno == errno.EOPNOTSUPP):
+            return None
+        raise
+
+
+def exact_credential_acl(fd, permissions, uid):
+    # Linux uapi/linux/posix_acl_{xattr,}.h: version 2 LE header, then
+    # exactly five canonical <tag, perm, id> entries. Raw equality rejects
+    # any truncation, extra/duplicate/unknown tag, malformed IDs or masks.
+    require(type(uid) is int and 0 < uid < UNDEFINED_ID)
+    expected = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in (
+        (0x01, permissions, UNDEFINED_ID), (0x02, permissions, uid),
+        (0x04, 0, UNDEFINED_ID), (0x10, permissions, UNDEFINED_ID),
+        (0x20, 0, UNDEFINED_ID)))
+    require(acl_value(fd, ACL_ACCESS) == expected)
+
+
+def safe_root_directory(info):
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+
+
+def fd_mount_id(fd):
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as stream:
+        ids = [line.split(":", 1)[1].strip() for line in stream if line.startswith("mnt_id:")]
+    require(len(ids) == 1 and ids[0].isascii() and ids[0].isdecimal())
+    return ids[0]
+
+
+def credential_mount(directory, directory_fd, file_fd):
+    # Verify the actual opened FDs refer to the SAME dedicated read-only
+    # mount, not merely a readonly ancestor or a same-mode ordinary path.
+    require(os.fstatvfs(directory_fd).f_flag & os.ST_RDONLY
+            and os.fstatvfs(file_fd).f_flag & os.ST_RDONLY)
+    mount_id = fd_mount_id(directory_fd)
+    require(fd_mount_id(file_fd) == mount_id)
+    # mountinfo encodes spaces, tabs, newline and literal backslash.
+    escaped = str(directory).replace("\\", "\\134").replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012")
+    with open("/proc/self/mountinfo", encoding="ascii", errors="surrogateescape") as stream:
+        matches = [line.split() for line in stream if line.split(maxsplit=1)[0] == mount_id]
+    require(len(matches) == 1 and len(matches[0]) >= 10
+            and matches[0][4] == escaped and "ro" in matches[0][5].split(","))
+
+
+def verify_key(fd, directory_fd, key, safe_ancestors):
+    info = os.fstat(fd)
+    uid = os.geteuid()
+    require(stat.S_ISREG(info.st_mode))
+    mode = stat.S_IMODE(info.st_mode)
+    if mode in (0o400, 0o600):
+        require(info.st_uid in (0, uid) and acl_value(fd, ACL_ACCESS, unsupported_absent=True) is None)
+        return
+    # The sole extra case is systemd's root-owned, exact named-user ACL
+    # credential directory. Group mode bits are ACL MASK, never group access.
+    directory = key.parent
+    require(safe_ancestors and mode == 0o440 and info.st_uid == 0 and info.st_gid == 0
+            and info.st_nlink == 1 and uid > 0
+            and directory.parent == Path("/run/credentials")
+            and directory.name.startswith("nixos-vps-merge-broker@")
+            and directory.name.endswith(".service")
+            and directory.name != "nixos-vps-merge-broker@.service"
+            and directory == Path(os.environ.get("CREDENTIALS_DIRECTORY", ""))
+            and key.name in {role + ".pem" for role in ROLES})
+    parent = os.fstat(directory_fd)
+    require(stat.S_ISDIR(parent.st_mode) and stat.S_IMODE(parent.st_mode) == 0o550
+            and parent.st_uid == 0 and parent.st_gid == 0 and parent.st_dev == info.st_dev)
+    exact_credential_acl(directory_fd, 0x05, uid)
+    require(acl_value(directory_fd, ACL_DEFAULT) is None)
+    exact_credential_acl(fd, 0x04, uid)
+    credential_mount(directory, directory_fd, fd)
+
+
+@contextmanager
+def opened_key(key):
+    # Never resolve symlinks. Walk directory components by FD, and open the
+    # final key relative to its actual parent. O_NONBLOCK prevents a FIFO
+    # from blocking before regular-file validation.
+    require(key.is_absolute() and ".." not in key.parts and bool(key.name))
+    current = os.open("/", os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        safe_ancestors = safe_root_directory(os.fstat(current))
+        for part in key.parent.parts[1:-1]:
+            next_fd = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+            os.close(current)
+            current = next_fd
+            safe_ancestors = safe_ancestors and safe_root_directory(os.fstat(current))
+        # O_RDONLY final parent is required for fgetxattr/fstatvfs.
+        parent_name = key.parent.name if key.parent != Path("/") else "."
+        directory_fd = os.open(parent_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+        try:
+            fd = os.open(key.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory_fd)
+            try:
+                verify_key(fd, directory_fd, key, safe_ancestors)
+                yield fd
+            finally:
+                os.close(fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        os.close(current)
+
+
 def jwt(app_id, key, openssl, *, now=None):
     require(positive_id(app_id) and key.is_absolute() and openssl.is_absolute())
     now = int(time.time()) if now is None else now
@@ -84,18 +198,12 @@ def jwt(app_id, key, openssl, *, now=None):
                          b64url(encode({"iat": now - 60, "exp": now + 480, "iss": str(app_id)}))))
     # The key comes only from this broker's credential mount. No PEM bytes in
     # Python, process arguments, logs, disk copies or inherited environment.
-    fd = os.open(key, os.O_RDONLY | os.O_NOFOLLOW)
-    try:
-        info = os.fstat(fd)
-        require(stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.geteuid())
-                and info.st_mode & 0o077 == 0)
+    with opened_key(key) as fd:
         result = subprocess.run([str(openssl), "dgst", "-sha256", "-sign", f"/proc/self/fd/{fd}"],
                                 input=signing, pass_fds=(fd,), env={}, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, timeout=4, check=True)
         require(0 < len(result.stdout) <= 1024)
         return (signing + b"." + b64url(result.stdout)).decode()
-    finally:
-        os.close(fd)
 
 
 class API:
