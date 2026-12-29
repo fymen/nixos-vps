@@ -21,10 +21,38 @@ LIN-MERGE-GATE-V1 {"repository_id":1515000169,"pr":123,"issue":122,"head":"40位
 - =Trusted merge gate= workflow 仅从受信 main checkout，不运行 PR 代码，不读取外部产物；token 仅限读 API/写 commit status。每个 PR、Issue、授权与审查、CI 及 main 更新事件均串行重新检查全部打开的候选 PR，先写 pending，成功前再读取全部授权、审查及最新 CI attempt，写入当前 head 的 =agent-review= 状态。Python 使用隔离模式，避免 PR 新增同名模块污染可信脚本。缺项、非同仓、范围改变、旧 head/base、受保护路径、CI 不全绿均拒绝；若 API 不能读取，合并执行器亦必须停止。
 - 候选改为 GitHub 经典分支保护（classic branch protection），不修改或删除原有规则集 30700666。此前隔离规则集实测管理员版本随 bypass-only 修改而变化、公开摘要及 updated_at 却不变，故废弃公开版本锁和 =LIN RULESETS NO-BYPASS= 签署：不能由公开 API 缺字段推断无 bypass。
 - 经典 main 保护须同时满足：strict/up-to-date；=public-inputs= 与 =agent-review= 两项检查精确绑定 Actions App ID 15368；=enforce_admins.enabled=true=；存在 =required_pull_request_reviews=（必须走 PR），其 =required_approving_review_count= 为整数 0、code owner 和 last-push 人工批准关闭；禁止删除和强推。独立 Reviewer 用 Connector 评论而非额外原生人工批准，故 count=0 不豁免 =agent-review=。本仓为已验证身份的个人仓库，组织专属的 bypass/push restrictions 字段允许按 API 缺省，若有 PR bypass 数据须明确为空，非空、未知或身份改变即拒绝。旧规则集的 deletion 与 non_fast_forward 在 main 实时适用规则中仍须存在。经典保护本身独立提供所有必要限制；不声称旧规则集的 bypass 可由公开 API 检测。
-- 12 月 29 日的隔离分支实验以已授权管理员会话设置上述经典保护，完整 GET 读回；管理员直接快进请求实际被 HTTP 422 拒绝（必须经 PR，缺 agent-review），分支 head 不变。只清理实验保护与分支，main 及旧规则未改。匿名 GET 为 401；GitHub 文档允许 Administration:read 的细粒度 PAT 或 GitHub App 安装 token 读取经典保护，专用只读身份尚未实际验收，不据管理员 GET 推断其可用。门禁替代 PR 不启用 main 保护。
+- 12 月 29 日的隔离分支实验以已授权管理员会话设置上述经典保护，完整 GET 读回；管理员直接快进请求实际被 HTTP 422 拒绝（必须经 PR，缺 agent-review），分支 head 不变。只清理实验保护与分支，main 及旧规则未改。匿名 GET 为 401；GitHub 文档允许 Administration:read 的细粒度 PAT 或 GitHub App 安装 token 读取经典保护，专用只读身份尚未实际验收，不据管理员 GET 推断其可用。历史替代 PR 本身未启用 main 保护；之后另行完成正式经典保护和只读身份验收，仍不等于开启自动合并。
 - 下一阶段先独立复审并由 Oscar 授权人工合并引导 PR；另获授权后，以独立、仅限本仓 Administration:read 的只读凭据验收隔离分支 GET 和写权限拒绝，不给云端长期管理员写权限。不把凭据放入仓库、普通 CI 或 PR；合并执行器仅通过既有受控凭据机制临时取得 =GH_PROTECTION_TOKEN=，与其它 API 查询的 =GH_TOKEN= 分离。尚无专用只读凭据或未通过实际验收时不得设置自动合并。脚本限制保护客户端为 GET，不能证明服务端 token 权限；实际最小权限须由仓主核验。取得批准再设置 main 经典保护、核对原规则仍在，验收后才从已合并受信 main 使用 =python3 -I -B scripts/merge_gate.py --protection-digest= 显示完整保护快照摘要（实际仓库及 main、经典保护 GET 和适用规则）。Oscar 以本人账号在 Issue #5 评论 =LIN CLASSIC NO-BYPASS <sha256>= 作为明确启用授权；撤销用 =LIN REVOKE CLASSIC=（旧 =LIN REVOKE RULESETS= 亦拒绝），旧规则集批准不适用。
 - 每次自动合并前使用专用只读身份重新 GET 经典保护及适用规则，不缓存管理员旧快照；与仓主新签署摘要比对。缺数据、API 失败、策略不满足、摘要变化、未编辑的本人签署缺失/撤销即停止。须完成真实只读身份验收、一次真正未授权 PR 被拒绝及一次最新合法低风险正例才开启后续自动执行器；正例须经 Oscar 单独批准，不提前启用自动任务。
 - Lin 的独立合并执行器仅从最新受信 main 以只读方式运行 =python3 -I -B scripts/merge_gate.py --verify <PR>=。使用独立只读保护客户端两次检查经典 main 保护，核对当前证据、CI、状态及 mergeability；失败立即停止。若成功，对已经明确授权自动合并的 PR 标记 ready，重新执行验证，然后以精确 head SHA 调用 GitHub 合并 API。不得启用可能在证据过期后仍自动执行的盲目 auto-merge。GitHub 合并接口仅原子绑定 head SHA，不能同时将授权、规则和 CI API 状态作为跨接口事务；串行、pending 与两次新鲜复核缩小竞态，不宣称绝对原子。成功后核对合并提交并更新 Workpad；开发授权与生产授权仍严格分离。
 - 新提交、main 前进、CI 重跑、授权变化均使旧证据失效。Draft/人工批准的门禁引导 PR 本身及其它受保护变更不在自动合并范围内。
 
 经典保护读取接口见 GitHub [[https://docs.github.com/en/rest/branches/branch-protection][REST branch protection]]。参考 GitHub [[https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches][protected branches]]、[[https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets][rulesets]]。
+
+* RackNerd 一次性执行器候选（Issue #9，尚未启用）
+经典 main 保护与独立只读 Administration:read 身份及仓主 Issue #5 保护摘要已有验收；Dot 云端直连 RackNerd SSH 不可达。保留 Dot 派工、独立 Reviewer 和证据工作流，只评估将最后一次受控合并调用放到 RackNerd，主动连接 GitHub HTTPS。无入站接口、常驻网络进程、新数据库、部署或激活；不改变任何真实 VPS、ruleset、经典保护、工作流或凭据。现阶段仅 Draft PR 与离线模拟。
+
+** 最小接口与身份
+| 角色 | 未来最小权限（仅本仓） | 说明 |
+|------+------------------------+------|
+| 证据读取 =GH_TOKEN= | Contents、Issues、Pull requests、Actions、Checks、Commit statuses: read；Metadata: read | 读取 main、PR/工单/授权、独立审查、CI attempt、状态及安装 bundle 对照；程序仅 GET |
+| 保护读取 =GH_PROTECTION_TOKEN= | Administration: read；Metadata: read | 已验收的独立读取身份，不增加权限；仅 GET 明确保护 |
+| 合并 =GH_MERGE_TOKEN= | Contents: write；Metadata: read | 未来单独授权，本仓安装和短期 token；仅一条同步 PUT，不能绕过强制适用于管理员的原生保护；无 Administration、Pull requests 写权限 |
+三份短期凭据由批准后的受控凭据环境注入；不得使用 PAT/长效写 token 代替或将其写入仓库、参数、日志、候选 CI。程序仅比较 token 分离并限制调用方法，不能证明服务端权限；须由部署者真实核验安装范围、权限、有效期与签发方式。合并身份不标记 ready、不写评论或状态；合法 Draft 由 Dot/仓主依据原有流程验证后独立标记 ready，RackNerd 再从头复核，不信赖交接消息。不设置 GitHub auto-merge、merge queue 或绕过规则。同步 [[https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request][Merge a pull request]] 文档明确 Contents:write 与精确 head =sha= 参数；使用 merge method =merge=（未来实测仓库允许）。其余读取权限需通过未来的真实最小权限试验确认。
+
+** 受信代码、默认拒绝
+实际部署需 Oscar 另行批准；在可信机器从已人工审定/合并的固定提交提取 =scripts/merge_gate.py= 和 =scripts/racknerd_merge.py=，外部核对内容、以只读不可被执行用户修改的目录安装，禁止从任意可变分支/PR/外部产物加载或在安装目录写入候选代码。以 Python =-I -B= 执行。bundle 摘要算法：按上述两个仓库相对路径映射各自文件 SHA-256，以 UTF-8 JSON 排序键、分隔符 =(',', ':')= 序列化，再求 SHA-256；由部署者外部计算、配置固定摘要；不能信任待运行脚本自报。运行时再次比较本地字节、外部 pin，以及最新 main 精确 commit 的两文件 API 原始字节；变动/不可读即拒绝，普通文档 merge 不必刷新 bundle。绝不执行 API 返回的源代码。自检不能保护开始执行前的恶意安装，外部固定只读安装是信任前提。
+
+默认只读运行示意（参数占位符非当前授权）：
+#+begin_src sh
+python3 -I -B /trusted/scripts/racknerd_merge.py --pr <number> --head <exact-head> --base <exact-current-main> --bundle-sha256 <operator-pin>
+#+end_src
+真实写操作还须同时满足：
+1. Oscar 另行授权配置/启动，完成真实只读/最小写身份验收，并仅在 Issue #9 由本人留未编辑的 =LIN ENABLE RACKNERD MERGE <bundle_sha256> NO-DEPLOY=；撤销 =LIN REVOKE RACKNERD MERGE=。与 Issue #5 的保护签署及各 Issue 的 AUTO 范围授权独立；首次合法 #8 另行明确批准。签署不是代码自行授权。
+2. 显式增加 =--execute --state-dir <absolute-private-local-directory>=，独立短期合并 token 已注入；日志目录由部署者预建、属执行用户、权限 0700、父目录可信、仅本机单一执行位置。默认没有状态写入或远端 mutation。不安装 timer，本 PR 不开启任何运行。
+3. 复用受信门禁评估两次完整快照，逐项比较 owner 范围摘要/授权评论、独立 Reviewer 评论、CI run/attempt、可信最新状态（不得早于当前 review/CI）、保护摘要及仓主签署、bundle 激活签署、精确 PR/head/base/current main、ready/mergeable。未知、失败、旧授权、MANUAL 或 Draft、一项有变化即停止。
+4. 本地非阻塞独占锁串行单仓；在唯一 PUT 前以排他创建、fsync 私有 =pending.jsonl=（最小证据，无 token），失败即不发请求。只发送 =PUT /repos/fymen/nixos-vps/pulls/<number>/merge=，正文绑定确切 head，并依赖 GitHub 强制门禁。拒绝重定向、无自动重试；跨 API 的授权撤销、保护修改、CI 和 main 变化无法原子绑定，双重复核和原生 strict checks 仅缩小竞态。
+5. API 返回成功仍须读回 PR 确已关闭并 merged、head、仓库、合并 SHA、合并提交父节点恰为 [base, head] 且 main 恰为该 SHA，才追加确认并归档为 =confirmed-pr-<number>.jsonl=。任何拒绝、超时、未知返回、核验失败、崩溃或其它不确定性保留 pending 并阻塞后续所有写操作。非零退出停止运行，不自动重新调度；人工只读核对实际状态、日志、PR、main、提交、决定是否归档或重新授权后才允许新动作；不自动删除 marker。已确认 PR 记录也阻止重复尝试。不得同时在 Dot 或其它节点启用另一个合并执行器；本地锁不是分布式锁。
+
+** 验收边界
+合成测试仅验证逻辑与一个同步、精确 head 的模拟请求；真实合并身份、服务器安全目录、凭据有效期、实际拒绝与一次独立合法 #8 正例尚未在本候选下验收。须先独立 Reviewer、最新公开 CI、Oscar 明确批准人工合并本受保护候选；后续另授权才做隔离实证与首次真实低风险合并（不部署）。任何实际运行问题保持自动合并关闭。
