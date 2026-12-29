@@ -55,7 +55,7 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def evaluate(pr, issue, approvals, reviews, paths, main, compare, runs, jobs, check_runs):
+def evaluate(pr, issue, approvals, reviews, paths, main, compare, runs, jobs, check_runs, *, with_evidence=False):
     # Reject by default; the caller publishes success only after every check.
     number = issue["number"]
     head = pr["head"]["sha"]
@@ -123,7 +123,14 @@ def evaluate(pr, issue, approvals, reviews, paths, main, compare, runs, jobs, ch
             and any(c["name"] == "public-inputs" and c["head_sha"] == head
                     and (c.get("app") or {}).get("id") == 15368 for c in check_runs),
             "latest check runs are missing, pending or unsuccessful")
-    return f"PASS {mode}: exact head, main, owner scope, independent review and CI"
+    description = f"PASS {mode}: exact head, main, owner scope, independent review and CI"
+    if with_evidence:
+        return {"result": description, "attestation": attestation,
+                "review_comment_id": evidence["id"],
+                "review_created_at": evidence["created_at"],
+                "approval_created_at": authority["created_at"],
+                "ci_updated_at": run["updated_at"], "files": sorted(paths)}
+    return description
 
 
 class GitHub:
@@ -161,7 +168,7 @@ class GitHub:
     def main(self):
         return self.request("/git/ref/heads/main")["object"]["sha"]
 
-    def verify(self, pr):
+    def verify(self, pr, *, with_evidence=False):
         branch = re.fullmatch(r"codex/([1-9][0-9]*)", pr["head"]["ref"])
         require(branch, "not a managed issue branch")
         issue = self.request("/issues/" + branch[1])
@@ -181,6 +188,7 @@ class GitHub:
                        f"?head_sha={head}&event=pull_request", "workflow_runs"),
             lambda run_id, attempt: self.pages(f"/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"),
             self.pages(f"/commits/{head}/check-runs?filter=latest", "check_runs"),
+            with_evidence=with_evidence,
         ), main
 
     def publish(self, number):
@@ -289,6 +297,7 @@ def verify_protection_attestation(comments, digest):
                    and c["body"].startswith((PROTECTION_APPROVAL, PROTECTION_REVOKE, LEGACY_REVOKE)))
     require(unchanged(owner) and owner["body"] == PROTECTION_APPROVAL + digest,
             "missing, revoked, edited or changed classic protection attestation")
+    return owner["id"]
 
 
 def protection_client():
@@ -304,10 +313,10 @@ def current_protection(gh):
                                gh.request("/rules/branches/main"))
 
 
-def verify_protection(gh, protection_gh):
+def verify_protection(gh, protection_gh, *, with_evidence=False):
     digest = current_protection(protection_gh)
-    verify_protection_attestation(gh.pages(f"/issues/{BOOTSTRAP_ISSUE}/comments"), digest)
-    return digest
+    owner_id = verify_protection_attestation(gh.pages(f"/issues/{BOOTSTRAP_ISSUE}/comments"), digest)
+    return {"digest": digest, "approval_comment_id": owner_id} if with_evidence else digest
 
 
 def describe_protection():
