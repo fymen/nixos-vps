@@ -108,8 +108,14 @@ class BrokerTests(unittest.TestCase):
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def test_real_serve_cli_mocked_https_and_generated_key(self):
-        source = Mock(buffer=io.BytesIO(b'{"operation":"mint","role":"evidence"}'))
-        sink = Mock(buffer=io.BytesIO())
+        source = io.TextIOWrapper(io.BytesIO(b'{"operation":"mint","role":"evidence"}'))
+        sink = io.TextIOWrapper(io.BytesIO())
+        self.addCleanup(source.close)
+        self.addCleanup(sink.close)
+        # Python 3.14 argparse probes terminal size: a real non-TTY stream
+        # raises OSError instead of returning a synthetic Mock file descriptor.
+        with self.assertRaises(OSError):
+            sink.fileno()
         with patch.object(broker, "API", return_value=self.api), patch.object(broker, "load_config", return_value=CONFIG), \
              patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": str(self.directory)}, clear=True), \
              patch.object(broker.sys, "stdin", source), patch.object(broker.sys, "stdout", sink):
