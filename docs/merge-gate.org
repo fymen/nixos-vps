@@ -56,3 +56,62 @@ python3 -I -B /trusted/scripts/racknerd_merge.py --pr <number> --head <exact-hea
 
 ** 验收边界
 合成测试仅验证逻辑与一个同步、精确 head 的模拟请求；真实合并身份、服务器安全目录、凭据有效期、实际拒绝与一次独立合法 #8 正例尚未在本候选下验收。须先独立 Reviewer、最新公开 CI、Oscar 明确批准人工合并本受保护候选；后续另授权才做隔离实证与首次真实低风险合并（不部署）。任何实际运行问题保持自动合并关闭。
+
+* 日常调度候选（Issue #12，未安装、未启动）
+Issue #8 / PR #11 已完成首次真实拒绝及合法正例；实时证据在 Issue #5。本节仅评估复用原样的 =scripts/merge_gate.py=、=scripts/racknerd_merge.py=，不改变其摘要或真实权限。本次增加一个一次性入口 =scripts/racknerd_schedule.py=，不设置 GitHub auto-merge、不建 Controller、不执行候选代码、不部署。
+
+** 交接及每轮边界
+- Dot Developer 仍只提交 Draft；隔离 Reviewer 核查最终 head、base、当前 CI 与明确仓主授权。技术 PASS 不等于 =LIN-MERGE-GATE-V1=, AUTO 或 Ready。Lin 必须另以可信 Connector 发布真实的当前机器证据、核验可信门禁成功，并依原流程单独转换符合 AUTO 的 Draft 为 Ready。当前 Dot 自动审查只给技术结论，尚不能保证上述机器证据与 Ready 自动交接；不能把它当已实现的无人交接。普通 MANUAL PR 保持人工合并。
+- RackNerd 单次任务只 GET 本仓 main 的 open PR，首个有界页面不足 50 条才处理，满页停；拒绝未知数据。只选择同仓、=codex/<issue-number>=、非 Draft、当前 main 的候选，按 PR 编号升序。已有门禁明确返回的常见未授权、MANUAL、CI、证据拒绝可跳过，避免最旧无效候选阻塞；未知 API/异常证据或第二次复核变化停止本轮，绝不凭标签或分支推断权限。最多一项通过两次全量只读门禁才继续，不处理下一项。只读默认不签发合并 token。
+- 实际写路径还必须取得仓主本人在 Issue #12 的未编辑 =LIN ENABLE RACKNERD SCHEDULER <scheduler_sha256> NO-DEPLOY=（撤销 =LIN REVOKE RACKNERD SCHEDULER=），与 #5/#9 及每工单精确 AUTO 授权独立。另行批准安装、真实最小权限验收后才能传 =--execute=。写 token 只在两次前置读检查都通过后申请；只调用既有执行器的 =--execute=（其重新两次严格检查、写 durable pending、唯一 head-bound PUT、读回合并 SHA 与两个精确父节点及 main）。不自动重试或将写 token 交给 Developer/Reviewer。跨接口竞态仍以原生保护和两次核验缩小，不承诺绝对原子。
+- 单一节点、专用运行用户、同一私有持久化状态目录。外层非阻塞 scheduler.lock 防止调度重入；内层原执行器 lock、pending 与 confirmed 记录保留。开始 execute cycle 前创建并 fsync =scheduler-inflight= 标记，凭据撤销全部确认且无 pending 才清除本轮标记（不是清除 pending）；未知签发、撤销、子进程结果、超时、被杀、断电或重启保留标记，任何后续轮次均先拒绝，不申请 token。明确无写风险且全部撤销确认的读失败，仅停止本轮。人工先停 timer 核对 GitHub PR/main、凭据及日志，单独批准恢复；绝不自动删 pending 或不确定标记。现有一次性人工执行与调度不得并行。
+
+** 安装前提和凭据接口（尚缺真实 broker/sandbox 验收）
+由部署者从已人工合并审定的固定提交，外部验证两文件既有 bundle 摘要及 scheduler 文件原字节 SHA-256，确认代码不可被运行用户修改；配置固定的外部 pin。运行时再次从当前 main 精确 commit GET 比对 scheduler 字节和既有 bundle，不执行远端内容。固定 Python、CA 文件、broker 及其调用链亦必须可审计、不可改写；在 NixOS 将运行所需闭包作为 GC root 或受管包持久保存，禁止引用会被回收的临时 store 路径。本候选不创建 GC root、不验证实际重启。
+
+=--broker= 只接收经另行审定的本地绝对路径，不读取私钥、创建新 App 或实现签发工具。本候选明确只实现 broker 协议客户端，尚无真实可用 broker 实现的验证；不得拿离线 mock 代替。复用已验收三份 App 安装与权限，独立的受控 broker 必须在每次签发前通过受信 GitHub API 核对整个安装身份、权限、仅选定本仓及完整可访问仓库集合，再签发精确最小权限短期令牌；返回的数据必须来自真实响应，不能硬编码冒充。broker 私钥不在 scheduler/actuator 可读的文件系统、环境或进程视图；须用既有受控凭据服务/隔离的本地 helper（无新增公网监听），如实际设施不能满足隔离则不得启用。broker 自身须确保未知签发结果可凭受信审计核对、短期失效；不要为了方便给 scheduler 读 App 私钥权限。
+- 调用 =<broker> mint evidence|protection|merge=，无 token 参数。仅通过私有 stdout pipe 返回一个 JSON 对象：token、installation_id（整数）、repository_selection（selected）、installation_repository_ids、installation_permissions、repository_ids、permissions、expires_at（UTC ISO 8601）；完整安装与 token 的仓库集合都恰为本仓，权限都恰为上节矩阵（包括 metadata:read，Commit statuses 对应 statuses:read）。校验三份身份与 token 分离，剩余有效期大于 5 分钟、不超过 1 小时；读取 token 临近失效时不申请写 token。服务端最低权限及实际安装范围不能由客户端本地比较证明，须真实核对。
+- 调用 =<broker> revoke <role>=，token 只经 stdin JSON，成功仅返回 ={"revoked":true}=，不得重试签发或写合并请求。如果未知签发/撤销、broker 进程崩溃等，必须停止并人工核验。客户端在 finally 逆序撤销全部已收到凭据；强制终止无法保证 finally 执行，持久化标记阻止再次写且 token 有短时效，见上。
+- broker 使用无继承环境、固定 CA、无 shell；只将本次独立三枚 token 和固定 CA 传给隔离 Python 子进程环境，绝不写入参数、文件、journal 或日志；broker 或子进程 stderr 丢弃，stdout 仅供本次内存解析。对子进程输出仅接受有限结构的合并确认，再输出最小 PR/head/base/SHA 或通用拒绝。须用专用 UID、进程环境禁止其他服务读取、禁 core dump、禁止写受信代码、专用状态目录、无私钥访问与无其他 GitHub 写权限的运行沙箱验收；不宣称当前系统已实现。root/同 UID 访问不由 Python 隔离保证。
+
+** systemd 单次示例（仅文档，默认只读）
+以下是占位路径与 pin，不是运行配置。经另行授权后，在实际持久化安装中验证运行路径和 sandbox；先以只读方式观察一次原有 RackNerd 出版窗口，不改出版服务、不重启生产。既有任务可能运行超过 5 分钟，同一 service 不重入，timer 以完成后 5 分钟为间隔，不追补未执行周期；外部独占锁进一步防止重入。慢周期、机器重启或发布占资源导致本次超时，不放宽门禁；真实资源、GC、取消信号与恢复需实际验收。
+
+#+begin_src ini
+[Unit]
+Description=Candidate one-shot GitHub merge poll (read only)
+
+[Service]
+Type=oneshot
+User=nixos-vps-merge
+Group=nixos-vps-merge
+StateDirectory=nixos-vps-merge
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+LimitCORE=0
+Restart=no
+Nice=10
+TimeoutStartSec=8min
+ExecStart=/trusted/python3 -I -B /trusted/scripts/racknerd_schedule.py --broker /trusted/broker --ca-file /trusted/ca --state-dir /var/lib/nixos-vps-merge --bundle-sha256 <bundle-pin> --scheduler-sha256 <scheduler-pin>
+#+end_src
+
+#+begin_src ini
+[Unit]
+Description=Candidate merge poll, five minutes after completion
+
+[Timer]
+Unit=nixos-vps-merge-poll.service
+OnBootSec=5min
+OnUnitInactiveSec=5min
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+#+end_src
+
+运行用户/路径与 broker 访问方式须与实际最小权限设施匹配。不得照抄占位值，不能通过放松 =NoNewPrivileges= 或文件隔离去绕过 broker 不可达。真正启用写调度另外批准及签署后才加 =--execute=；先验证只读队列、真实授权拒绝、首个独立合法日常正例、访问权限、恢复、资源、日志无 secret、暂停及撤销。若 broker 或 Dot Ready 交接仍未实现，不自动运行写调度。候选离线测试覆盖调用入口、失败与唯一合成成功；不涉及真实凭据、写 API 或服务器。
