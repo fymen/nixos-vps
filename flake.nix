@@ -109,9 +109,20 @@
       }) hosts;
 
       lib.publicHostChecks = inputs.self.lib.hostChecks;
-      checks.x86_64-linux = import ./checks/default.nix {
-        pkgs = nixpkgs.legacyPackages.x86_64-linux;
-        hostChecks = inputs.self.lib.hostChecks;
-      };
+      checks.x86_64-linux =
+        let
+          checkPublicOutput = marker: configurations:
+            assert (!marker || builtins.attrNames configurations == []);
+            true;
+        in
+        # Check the input marker independently of the variable controlling the output.
+        assert checkPublicOutput (params.example or false) inputs.self.nixosConfigurations;
+        # Simulate a public input accidentally exporting a deployable candidate.
+        assert (builtins.tryEval (checkPublicOutput true { leaked = null; })).success == false;
+        assert checkPublicOutput false { candidate = null; };
+        import ./checks/default.nix {
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+          hostChecks = inputs.self.lib.hostChecks;
+        };
     };
 }

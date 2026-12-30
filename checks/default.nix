@@ -2,9 +2,11 @@
 let
   source = pkgs.lib.fileset.toSource {
     root = ../.;
-    fileset = pkgs.lib.fileset.fileFilter
-      (file: file.hasExt "nix" || file.hasExt "sh" || file.hasExt "py"
-        || file.hasExt "json" || file.hasExt "html") ../.;
+    fileset = pkgs.lib.fileset.union ../flake.lock (
+      pkgs.lib.fileset.fileFilter
+        (file: file.hasExt "nix" || file.hasExt "sh" || file.hasExt "py"
+          || file.hasExt "json" || file.hasExt "html") ../.
+    );
   };
 in
 pkgs.lib.mapAttrs (name: result:
